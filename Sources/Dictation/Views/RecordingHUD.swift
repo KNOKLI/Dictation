@@ -116,9 +116,10 @@ struct RecordingHUD: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Пока плашки не видно (открыто окно приложения), её содержимое не строится и не
-            // перерисовывается на каждое изменение громкости.
-            if state.hudShown { pill }
+            // Содержимое держим в hosting view постоянно. Если строить его только после
+            // hudShown, NSPanel может успеть показаться пустым до следующего прохода SwiftUI,
+            // и плашка визуально не появляется. Само окно всё равно скрывается через orderOut.
+            pill
         }
         .padding(.bottom, 24)
         .animation(.smooth(duration: 0.25), value: state.phase)
