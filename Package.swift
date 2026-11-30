@@ -1,9 +1,9 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Движок распознавания — whisper.cpp, собранный статически внутрь приложения (scripts/build_whisper.sh,
-// 2026-11-25): пользователям не нужен Homebrew. Раньше брался из Homebrew (brew install whisper-cpp).
-let vendor = Context.packageDirectory + "/vendor/whisper"
+let vendor = Context.packageDirectory + "/vendor"
+let whisper = vendor + "/whisper"
+let sherpa = vendor + "/sherpa-onnx"
 
 let package = Package(
     name: "Dictation",
@@ -11,10 +11,10 @@ let package = Package(
     targets: [
         .target(
             name: "CWhisper",
-            cSettings: [.unsafeFlags(["-I\(vendor)/include"])],
+            cSettings: [.unsafeFlags(["-I\(whisper)/include"])],
             linkerSettings: [
                 .unsafeFlags([
-                    "-L\(vendor)/lib", "-lwhisper", "-lggml", "-lggml-base", "-lggml-cpu",
+                    "-L\(whisper)/lib", "-lwhisper", "-lggml", "-lggml-base", "-lggml-cpu",
                     "-lggml-metal", "-lggml-blas",
                 ]),
                 .linkedLibrary("c++"),
@@ -24,9 +24,24 @@ let package = Package(
                 .linkedFramework("Foundation"),
             ]
         ),
+        .target(
+            name: "CGigaAM",
+            cSettings: [.unsafeFlags(["-I\(sherpa)/include"])],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L\(sherpa)/lib", "-lsherpa-onnx-c-api", "-lsherpa-onnx-core",
+                    "-lsherpa-onnx-fstfar", "-lsherpa-onnx-fst", "-lsherpa-onnx-kaldifst-core",
+                    "-lkaldi-native-fbank-core", "-lkissfft-float", "-lkaldi-native-io-core",
+                    "-lkaldi-decoder-core", "-lkaldi-hmm-gmm-core", "-lssentencepiece_core",
+                    "-lutf8proc", "-lonnxruntime",
+                ]),
+                .linkedLibrary("c++"),
+                .linkedFramework("Accelerate"),
+            ]
+        ),
         .executableTarget(
             name: "Dictation",
-            dependencies: ["CWhisper"],
+            dependencies: ["CWhisper", "CGigaAM"],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Carbon"),

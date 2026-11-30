@@ -89,6 +89,9 @@ final class AppState {
 
     // MARK: - Настройки
 
+    private(set) var speechModel = SpeechModel(
+        rawValue: UserDefaults.standard.string(forKey: "speechModel") ?? ""
+    ) ?? .whisper
     var language: String = UserDefaults.standard.string(forKey: "language") ?? "ru" {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
@@ -183,16 +186,22 @@ final class AppState {
     var isRecording: Bool { phase == .recording }
     var canRecord: Bool { modelReady && (phase == .idle || phase == .recording || isFailed) }
     var isFailed: Bool { if case .failed = phase { return true } else { return false } }
+    var canSelectSpeechModel: Bool {
+        !isStarting && phase != .recording && phase != .transcribing
+            && phase != .loadingModel && phase != .downloading
+    }
+    var canDownloadModel: Bool { !modelReady && (phase == .needsModel || isFailed) }
 
     @ObservationIgnored private let recorder = AudioRecorder()
-    @ObservationIgnored private let engine = WhisperEngine()
+    @ObservationIgnored private let whisper = WhisperEngine()
+    @ObservationIgnored private let gigaAM = GigaAMEngine()
     @ObservationIgnored private var trigger: TriggerKey?
     @ObservationIgnored private var sessionKeys: [HotKey] = []
     @ObservationIgnored private var pasteLastKey: HotKey?
     @ObservationIgnored private var hud: HUDController?
     @ObservationIgnored private var downloader: ModelDownloader?
     @ObservationIgnored private var pasteWhenDone = false
-    @ObservationIgnored private var isStarting = false
+    private var isStarting = false
     /// Клавишу отпустили, пока микрофон ещё включался, — запись сразу закрыть, а не оставить висеть.
     @ObservationIgnored private var abortStart = false
     @ObservationIgnored private var recordingSession = 0
@@ -253,35 +262,58 @@ final class AppState {
                 self?.stop()
             }
         }
-        Task { await loadModel() }
+        loadModel()
     }
 
-    func loadModel() async {
-        guard ModelInfo.exists else { phase = .needsModel; return }
+    func selectSpeechModel(_ model: SpeechModel) {
+        guard model != speechModel, canSelectSpeechModel else { return }
+        speechModel = model
+        UserDefaults.standard.set(model.rawValue, forKey: "speechModel")
+        loadModel()
+    }
+
+    private func loadModel() {
+        let model = speechModel
+        modelReady = false
         phase = .loadingModel
-        modelReady = await engine.load(path: ModelInfo.path.path)
-        // файл модели битый — предлагаем скачать заново, а не застреваем в ошибке
-        phase = modelReady ? .idle : .needsModel
+        Task {
+            await Task.detached(priority: .userInitiated) { [whisper, gigaAM] in
+                switch model {
+                case .whisper: gigaAM.unload()
+                case .gigaAM: whisper.unload()
+                }
+            }.value
+            guard model.exists else { phase = .needsModel; return }
+            switch model {
+            case .whisper:
+                modelReady = await whisper.load(path: model.modelFile.path)
+            case .gigaAM:
+                modelReady = await gigaAM.load()
+            }
+            phase = modelReady ? .idle : .failed("Не удалось открыть \(model.displayName). Попробуй скачать модель ещё раз.")
+        }
     }
 
     func shutdown() {
         if isRecording { _ = recorder.stop(); releaseSessionKeys() }
-        engine.unload()
+        whisper.unload()
+        gigaAM.unload()
         history.flush()
         vocabulary.flush()
     }
 
     func downloadModel() {
+        guard canDownloadModel else { return }
         phase = .downloading
         downloadProgress = 0
-        let d = ModelDownloader()
-        d.onProgress = { [weak self] p in self?.downloadProgress = p }
-        d.onFinish = { [weak self] error in
+        let d = ModelDownloader(model: speechModel, onProgress: { [weak self] progress in
+            self?.downloadProgress = progress
+        }, onFinish: { [weak self] error in
             guard let self else { return }
             self.downloader = nil
             if let error { self.phase = .failed("Ошибка загрузки: \(error.localizedDescription)"); return }
-            Task { await self.loadModel() }
-        }
+            self.loadModel()
+        })
         downloader = d
         d.start()
     }
@@ -329,7 +361,7 @@ final class AppState {
 
     /// «Вернуть» отменённую запись: распознать и вставить как обычно.
     func restoreCancelled() {
-        guard let c = cancelled, phase == .idle || isFailed else { return }
+        guard let c = cancelled, modelReady, phase == .idle || isFailed else { return }
         cancelled = nil
         // сначала распознавание, потом прячем «Вернуть» — иначе плашка на миг исчезает и появляется заново
         transcribeAndDeliver(samples: c.samples, duration: c.duration, paste: c.paste, restored: true)
@@ -443,8 +475,15 @@ final class AppState {
         thinkAt = .now
         thinkFromRestore = restored
         phase = .transcribing
+        let model = speechModel
         Task {
-            let raw = await engine.transcribe(samples, language: whisperLanguage, prompt: whisperPrompt)
+            let raw: String?
+            switch model {
+            case .whisper:
+                raw = await whisper.transcribe(samples, language: whisperLanguage, prompt: whisperPrompt)
+            case .gigaAM:
+                raw = await gigaAM.transcribe(samples)
+            }
             guard let raw else {
                 // сбой распознавания — не теряем запись молча: её можно вернуть и попробовать ещё раз
                 cancelled = CancelledRecording(samples: samples, duration: duration, paste: paste)
@@ -453,7 +492,7 @@ final class AppState {
                 phase = .failed("Не удалось распознать запись — нажми «Вернуть», чтобы попробовать ещё раз")
                 return
             }
-            let text = postprocess(raw)
+            let text = postprocess(raw, model: model)
             if !text.isEmpty {
                 let entry = history.add(text: text, duration: duration)
                 lastEntryID = entry.id
@@ -489,8 +528,8 @@ final class AppState {
     }
 
     /// Чистка → голосовые команды → автозамены.
-    func postprocess(_ raw: String) -> String {
-        var t = TextCleaner.clean(raw)
+    private func postprocess(_ raw: String, model: SpeechModel) -> String {
+        var t = model == .whisper ? TextCleaner.clean(raw) : raw
         if voiceCommands { t = VoiceCommands.apply(t) }
         t = Replacer.apply(t, rules: vocabulary.replacements)
         return t.trimmingCharacters(in: .whitespacesAndNewlines)

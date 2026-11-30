@@ -25,11 +25,11 @@ struct OnboardingView: View {
 
             VStack(spacing: 10) {
                 Step(number: 1, title: "Модель распознавания", done: state.modelReady,
-                     detail: state.modelReady ? "Готова: \(ModelInfo.displayName), работает без интернета."
-                                              : "Скачивается один раз, ~575 МБ.") {
+                     detail: state.modelReady ? "Готова: \(state.speechModel.displayName), работает без интернета."
+                         : state.isFailed ? state.statusText : "Скачивается один раз (\(state.speechModel.downloadSize)).") {
                     if state.phase == .downloading {
                         ProgressView(value: state.downloadProgress)
-                    } else if state.phase == .needsModel {
+                    } else if state.canDownloadModel {
                         Button("Скачать модель") { state.downloadModel() }
                             .buttonStyle(.glassProminent)
                     } else if state.phase == .loadingModel {

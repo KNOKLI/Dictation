@@ -2,7 +2,7 @@ import AVFoundation
 import Accelerate
 
 /// Пишет выбранный микрофон через AVCaptureSession.
-/// Система сама отдаёт звук в 16 кГц моно float — ровно то, что ждёт Whisper,
+/// Система сама отдаёт звук в 16 кГц моно float для движков распознавания,
 /// для любого устройства (встроенный микрофон, AirPods, iPhone, USB).
 final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let session = AVCaptureSession()

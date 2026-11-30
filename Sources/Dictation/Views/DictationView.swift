@@ -32,7 +32,7 @@ struct DictationView: View {
             }
             .animation(.smooth(duration: 0.35), value: state.phase)
 
-            if state.phase == .needsModel || state.phase == .downloading {
+            if state.canDownloadModel || state.phase == .downloading {
                 ModelCard()
             }
 
@@ -333,7 +333,7 @@ private struct ModelCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Модель распознавания", systemImage: "cpu")
                 .font(.headline)
-            Text("\(ModelInfo.displayName) работает полностью на этом Mac, без интернета. Нужно скачать один раз (~575 МБ).")
+            Text("\(state.speechModel.displayName) работает на этом Mac без интернета. Нужно скачать один раз (\(state.speechModel.downloadSize)).")
                 .foregroundStyle(.secondary)
             if state.phase == .downloading {
                 ProgressView(value: state.downloadProgress)

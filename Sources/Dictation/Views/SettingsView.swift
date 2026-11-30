@@ -19,26 +19,50 @@ struct SettingsView: View {
             }
 
             SwiftUI.Section {
-                Picker("Язык", selection: $state.language) {
-                    Text("Русский").tag("ru")
-                    Text("Русский + английские слова").tag("ru-en")
-                    Text("Английский").tag("en")
-                    Text("Определять автоматически").tag("auto")
+                Picker("Модель", selection: Binding(get: { state.speechModel }, set: state.selectSpeechModel)) {
+                    ForEach(SpeechModel.allCases) { model in
+                        Text(model.displayName).tag(model)
+                    }
+                }
+                .disabled(!state.canSelectSpeechModel)
+                if state.speechModel == .whisper {
+                    Picker("Язык", selection: $state.language) {
+                        Text("Русский").tag("ru")
+                        Text("Русский + английские слова").tag("ru-en")
+                        Text("Английский").tag("en")
+                        Text("Определять автоматически").tag("auto")
+                    }
+                } else {
+                    LabeledContent("Языки", value: "Русский и английский")
                 }
                 Toggle("Голосовые команды", isOn: $state.voiceCommands)
-                LabeledContent("Модель", value: ModelInfo.displayName)
-                LabeledContent("Размер", value: ModelInfo.sizeDescription)
                 LabeledContent("Работает") {
                     Label("Локально, без интернета", systemImage: "lock.fill")
                         .foregroundStyle(.secondary)
                 }
-                Button("Показать модель в Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([ModelInfo.path])
+                if state.modelReady {
+                    LabeledContent("Размер", value: state.speechModel.sizeDescription)
+                    Button("Показать модель в Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([state.speechModel.finderURL])
+                    }
+                } else if state.phase == .downloading {
+                    ProgressView(value: state.downloadProgress) { Text(state.statusText) }
+                } else if state.canDownloadModel {
+                    if state.isFailed {
+                        Text(state.statusText).foregroundStyle(.secondary)
+                    }
+                    Button("Скачать модель (\(state.speechModel.downloadSize))") { state.downloadModel() }
+                } else if state.phase == .loadingModel {
+                    ProgressView { Text(state.statusText) }.controlSize(.small)
                 }
             } header: {
                 Text("Распознавание")
             } footer: {
-                Text("«Русский + английские слова» — для речи с терминами вроде Excel или pull request; свои слова добавляй в «Словарь». Голосовые команды: \(VoiceCommands.help).")
+                if state.speechModel == .whisper {
+                    Text("«Русский + английские слова» — для речи с терминами вроде Excel или pull request; свои слова добавляй в «Словарь». Голосовые команды: \(VoiceCommands.help).")
+                } else {
+                    Text("GigaAM распознаёт русский и английский автоматически. Автозамены из словаря применяются к готовому тексту. Голосовые команды: \(VoiceCommands.help).")
+                }
             }
 
             SwiftUI.Section {
