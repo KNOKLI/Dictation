@@ -29,6 +29,7 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/Sounds/*.wav "$APP/Contents/Resources/" # звуки набора 19 «Тень», 2026-11-25
 cp Resources/whisper.cpp-LICENSE.txt "$APP/Contents/Resources/" # лицензия MIT встроенного движка
 cp -R vendor/sherpa-onnx/licenses "$APP/Contents/Resources/GigaAM-Licenses"
+bash ./scripts/bundle_gigaam.sh "$APP/Contents/Resources/GigaAM-v4"
 # Локальный сертификат (создан 2026-11-15, лежит в связке «login»): подпись одинаковая у всех сборок,
 # поэтому «Универсальный доступ» и микрофон не слетают после пересборки. Нет сертификата — ad-hoc.
 IDENTITY="Dictation Local Signing"

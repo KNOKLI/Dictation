@@ -40,10 +40,10 @@ struct SettingsView: View {
                     Label("Локально, без интернета", systemImage: "lock.fill")
                         .foregroundStyle(.secondary)
                 }
-                if state.modelReady {
+                if let location = state.readyModelURL {
                     LabeledContent("Размер", value: state.speechModel.sizeDescription)
                     Button("Показать модель в Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([state.speechModel.finderURL])
+                        NSWorkspace.shared.activateFileViewerSelecting([location])
                     }
                 } else if state.phase == .downloading {
                     ProgressView(value: state.downloadProgress) { Text(state.statusText) }

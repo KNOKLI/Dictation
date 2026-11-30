@@ -2,17 +2,24 @@ import Foundation
 import CGigaAM
 
 final class GigaAMEngine: @unchecked Sendable {
-    private var recognizer: OpaquePointer?
+    private var loaded: (recognizer: OpaquePointer, directory: URL)?
     private let queue = DispatchQueue(label: "dictation.gigaam", qos: .userInitiated)
 
-    func load() async -> Bool {
+    func load() async -> URL? {
         await withCheckedContinuation { continuation in
             queue.async {
-                let model = SpeechModel.gigaAM
-                if self.recognizer == nil, (try? model.verifyFiles()) != nil {
-                    self.recognizer = dg_init(model.modelFile.path, model.tokensFile.path)
+                if let loaded = self.loaded {
+                    continuation.resume(returning: loaded.directory)
+                    return
                 }
-                continuation.resume(returning: self.recognizer != nil)
+                for files in SpeechModel.gigaAMFiles where (try? files.verify()) != nil {
+                    if let recognizer = dg_init(files.weights.path, files.tokens.path) {
+                        self.loaded = (recognizer, files.directory)
+                        continuation.resume(returning: files.directory)
+                        return
+                    }
+                }
+                continuation.resume(returning: nil)
             }
         }
     }
@@ -20,7 +27,7 @@ final class GigaAMEngine: @unchecked Sendable {
     func transcribe(_ samples: [Float]) async -> String? {
         await withCheckedContinuation { continuation in
             queue.async {
-                guard let recognizer = self.recognizer else {
+                guard let recognizer = self.loaded?.recognizer else {
                     continuation.resume(returning: nil)
                     return
                 }
@@ -31,12 +38,12 @@ final class GigaAMEngine: @unchecked Sendable {
 
     func unload() {
         queue.sync {
-            if let recognizer { dg_free(recognizer) }
-            recognizer = nil
+            if let loaded { dg_free(loaded.recognizer) }
+            loaded = nil
         }
     }
 
-    deinit { if let recognizer { dg_free(recognizer) } }
+    deinit { if let loaded { dg_free(loaded.recognizer) } }
 
     private static let sampleRate = 16_000
 

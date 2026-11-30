@@ -24,7 +24,8 @@ final class AppState {
     var levels: [Float] = Array(repeating: 0, count: 56)
     var recordingStartedAt: Date?
     var downloadProgress: Double = 0
-    var modelReady = false
+    private(set) var readyModelURL: URL?
+    var modelReady: Bool { readyModelURL != nil }
     /// Микрофон уже отдаёт звук (после «дзынь»).
     var micLive = false
     let history = HistoryStore()
@@ -91,7 +92,7 @@ final class AppState {
 
     private(set) var speechModel = SpeechModel(
         rawValue: UserDefaults.standard.string(forKey: "speechModel") ?? ""
-    ) ?? .whisper
+    ) ?? .gigaAM
     var language: String = UserDefaults.standard.string(forKey: "language") ?? "ru" {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
@@ -274,7 +275,7 @@ final class AppState {
 
     private func loadModel() {
         let model = speechModel
-        modelReady = false
+        readyModelURL = nil
         phase = .loadingModel
         Task {
             await Task.detached(priority: .userInitiated) { [whisper, gigaAM] in
@@ -286,9 +287,10 @@ final class AppState {
             guard model.exists else { phase = .needsModel; return }
             switch model {
             case .whisper:
-                modelReady = await whisper.load(path: model.modelFile.path)
+                let file = SpeechModel.whisperModelFile
+                if await whisper.load(path: file.path) { readyModelURL = file }
             case .gigaAM:
-                modelReady = await gigaAM.load()
+                readyModelURL = await gigaAM.load()
             }
             phase = modelReady ? .idle : .failed("Не удалось открыть \(model.displayName). Попробуй скачать модель ещё раз.")
         }

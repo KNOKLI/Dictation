@@ -44,30 +44,20 @@ enum SpeechModel: String, CaseIterable, Identifiable {
         }
     }
 
-    var modelFile: URL {
-        switch self {
-        case .whisper:
-            let quantized = directory.appendingPathComponent(Self.whisperFile.name)
-            let full = directory.appendingPathComponent("ggml-large-v3-turbo.bin")
-            if !FileManager.default.fileExists(atPath: quantized.path),
-               FileManager.default.fileExists(atPath: full.path) { return full }
-            return quantized
-        case .gigaAM:
-            return directory.appendingPathComponent(Self.gigaAMWeights.name)
-        }
+    static var whisperModelFile: URL {
+        let quantized = modelsDirectory.appendingPathComponent(whisperFile.name)
+        let full = modelsDirectory.appendingPathComponent("ggml-large-v3-turbo.bin")
+        if !FileManager.default.fileExists(atPath: quantized.path),
+           FileManager.default.fileExists(atPath: full.path) { return full }
+        return quantized
     }
 
-    var tokensFile: URL { directory.appendingPathComponent(Self.gigaAMTokens.name) }
-    var finderURL: URL { self == .whisper ? modelFile : directory }
     var downloadBytes: Int64 { assets.reduce(0) { $0 + $1.bytes } }
     var downloadSize: String { ByteCountFormatter.string(fromByteCount: downloadBytes, countStyle: .file) }
 
     private var installedBytes: Int64? {
-        if self == .whisper { return Self.fileSize(modelFile) }
-        guard assets.allSatisfy({ Self.fileSize(directory.appendingPathComponent($0.name)) == $0.bytes }) else {
-            return nil
-        }
-        return downloadBytes
+        if self == .whisper { return Self.fileSize(Self.whisperModelFile) }
+        return Self.gigaAMFiles.isEmpty ? nil : downloadBytes
     }
 
     var exists: Bool { installedBytes != nil }
@@ -77,10 +67,26 @@ enum SpeechModel: String, CaseIterable, Identifiable {
         return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
-    func verifyFiles() throws {
-        for asset in assets {
-            try asset.verify(directory.appendingPathComponent(asset.name))
+    struct GigaAMFiles {
+        let directory: URL
+
+        var weights: URL { directory.appendingPathComponent(gigaAMWeights.name) }
+        var tokens: URL { directory.appendingPathComponent(gigaAMTokens.name) }
+
+        var hasExpectedSizes: Bool {
+            fileSize(weights) == gigaAMWeights.bytes && fileSize(tokens) == gigaAMTokens.bytes
         }
+
+        func verify() throws {
+            try gigaAMTokens.verify(tokens)
+            try gigaAMWeights.verify(weights)
+        }
+    }
+
+    static var gigaAMFiles: [GigaAMFiles] {
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("GigaAM-v4", isDirectory: true)
+        return [bundled, SpeechModel.gigaAM.directory].compactMap { $0 }
+            .map(GigaAMFiles.init(directory:)).filter(\.hasExpectedSizes)
     }
 
     static func fileSize(_ url: URL) -> Int64? {

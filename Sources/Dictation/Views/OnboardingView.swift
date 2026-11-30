@@ -10,6 +10,14 @@ struct OnboardingView: View {
 
     private var tested: Bool { state.history.entries.count > startCount }
 
+    private var modelDetail: String {
+        if state.modelReady { return "Готова: \(state.speechModel.displayName), работает без интернета." }
+        if state.canDownloadModel && !state.isFailed {
+            return "Для этой модели нужна загрузка (\(state.speechModel.downloadSize))."
+        }
+        return state.statusText
+    }
+
     var body: some View {
         VStack(spacing: 20) {
             Image(nsImage: NSApp.applicationIconImage)
@@ -24,9 +32,7 @@ struct OnboardingView: View {
             }
 
             VStack(spacing: 10) {
-                Step(number: 1, title: "Модель распознавания", done: state.modelReady,
-                     detail: state.modelReady ? "Готова: \(state.speechModel.displayName), работает без интернета."
-                         : state.isFailed ? state.statusText : "Скачивается один раз (\(state.speechModel.downloadSize)).") {
+                Step(number: 1, title: "Модель распознавания", done: state.modelReady, detail: modelDetail) {
                     if state.phase == .downloading {
                         ProgressView(value: state.downloadProgress)
                     } else if state.canDownloadModel {

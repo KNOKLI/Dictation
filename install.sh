@@ -36,6 +36,6 @@ mv "$TMP/Dictation.app" "$APP"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 
 echo "✓ Готово: $APP"
-echo "  При первом запуске выбери и скачай модель распознавания."
+echo "  GigaAM-v4 уже внутри приложения и работает офлайн."
 echo "  Разреши доступ к микрофону и «Универсальному доступу»."
 open "$APP"
