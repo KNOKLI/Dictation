@@ -7,6 +7,8 @@ import AppKit
 final class HUDController {
     private let panel: NSPanel
     private unowned let state: AppState
+    private var windowObservers: [NSObjectProtocol] = []
+    private var spaceObserver: NSObjectProtocol?
     /// С запасом под тень. Прозрачные места пропускают клики насквозь.
     static let size = NSSize(width: 460, height: 110)
 
@@ -17,49 +19,75 @@ final class HUDController {
                         backing: .buffered, defer: true)
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
+        panel.hidesOnDeactivate = false
         panel.level = .statusBar
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .stationary, .ignoresCycle]
         let host = NSHostingView(rootView: RecordingHUD().environment(state))
         host.frame = NSRect(origin: .zero, size: Self.size)
         panel.contentView = host
-        // Ушёл в другое приложение посреди записи — плашка должна появиться (и спрятаться, когда вернулся)
-        for name in [NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification] {
+        windowObservers = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didChangeScreenParametersNotification,
+        ].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.update()
-                    // macOS обновляет isActive после уведомления; повторяем проверку уже после этого.
-                    DispatchQueue.main.async { [weak self] in
-                        self?.update()
-                    }
-                }
+                DispatchQueue.main.async { self?.update(reorder: true) }
             }
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.update(reorder: true) }
+            // После завершения перехода AppKit может ещё раз изменить порядок окон.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) { self?.update(reorder: true) }
         }
     }
 
-    func update() {
+    deinit {
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
+        hoverTimer?.invalidate()
+        visibilityTimer?.invalidate()
+    }
+
+    func update(reorder: Bool = false) {
         let active = state.phase == .recording || state.phase == .transcribing || state.undoToastVisible
             || state.cancelAnimating // плашка видна, пока трясётся после Esc
             || state.hudEvent != nil  // и пока показывает ✓ / «пожал плечами»
         guard active else {
-            panel.orderOut(nil)
+            if panel.isVisible { panel.orderOut(nil) }
             stopTracking()
             if state.hudShown { state.hudShown = false }
             return
         }
         startVisibilityTracking()
-        if !state.hudShown { state.hudShown = true }
-        // 2026-11-25: плашка — на экране, где сейчас мышь (где работает Камиль).
-        // NSScreen.main при неактивном приложении — экран старого окна Dictation, поэтому плашку
-        // было видно только на одном мониторе.
         let mouse = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main {
-            let f = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: f.midX - Self.size.width / 2, y: f.minY + 12))
+        let screens = NSScreen.screens
+        let previousFrame = panel.screen?.frame
+        guard let screen = screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+            ?? screens.first(where: { $0.frame == previousFrame }) ?? NSScreen.main ?? screens.first else {
+            if panel.isVisible { panel.orderOut(nil) }
+            if state.hudShown { state.hudShown = false }
+            stopHoverTracking()
+            return
         }
-        panel.orderFrontRegardless()
+
+        // Если панель была на другом мониторе или осталась в прежнем Space,
+        // заново упорядочиваем её уже после обновления координат.
+        if panel.isVisible && (previousFrame != screen.frame || (reorder && !panel.isOnActiveSpace)) {
+            panel.orderOut(nil)
+        }
+        let frame = screen.visibleFrame
+        let origin = NSPoint(x: frame.midX - Self.size.width / 2, y: frame.minY + 12)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+        if !state.hudShown { state.hudShown = true }
+        if reorder || !panel.isVisible {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.orderFrontRegardless()
+        }
         startHoverTracking()
     }
 
@@ -71,19 +99,22 @@ final class HUDController {
 
     private func startVisibilityTracking() {
         guard visibilityTimer == nil else { return }
-        // Уведомления активации иногда теряются при переключении разделов/окон.
-        // Периодическая сверка возвращает плашку в нужный момент.
-        visibilityTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        // Отслеживаем переход курсора между мониторами и возвращаем скрытую панель.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
         }
+        visibilityTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func startHoverTracking() {
         guard hoverTimer == nil else { return }
         // 30 раз в секунду — ✓ без задержки
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkHover() }
         }
+        hoverTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopTracking() {
@@ -188,10 +219,10 @@ struct RecordingHUD: View {
             Rectangle().padding(EdgeInsets(top: -300, leading: -300,
                                            bottom: Self.appear.fromEdge ? -24 : -300, trailing: -300))
         }
-        .opacity(jellyArmed ? 1 : 0) // пока анимация не запущена — не мигать готовым кругом
         .shadow(color: .black.opacity(0.18), radius: 9, y: 3)
-        .onAppear { jellyTrigger += 1; jellyArmed = true }   // каждый раз, когда плашка появляется
-        .onDisappear { jellyArmed = false }
+        .onChange(of: state.hudShown, initial: true) { _, shown in
+            if shown { jellyTrigger += 1 }
+        }
         // 2026-11-21 (Камиль): отмена по Esc — «1. Тряска» из конструктора (числа — `Self.cancelAnim`)
         .keyframeAnimator(initialValue: Shake(), trigger: state.cancelTrigger) { content, v in
             content
@@ -268,7 +299,6 @@ struct RecordingHUD: View {
     }
 
     @State private var jellyTrigger = 0
-    @State private var jellyArmed = false
     private var onlyUndo: Bool { state.undoToastVisible && !state.isRecording && state.phase != .transcribing }
 
     /// Запись: красное кольцо по громкости голоса вокруг микрофона.
