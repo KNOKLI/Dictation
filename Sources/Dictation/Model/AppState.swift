@@ -50,8 +50,8 @@ final class AppState {
     /// Когда показали «Вернуть» (для убывающего кольца)
     var undoShownAt = Date.now
     static let undoSeconds = 2.0
-    /// Мышь над плашкой записи — раскрыть ✕ и ✓ (следит HUDController).
-    var hudHover = false
+    /// На каком дисплее мышь наведена на плашку записи.
+    var hudHoveredDisplay: CGDirectDisplayID?
     /// Плашка сейчас на экране (ставит HUDController).
     var hudShown = false
     /// После Esc плашка трясётся (анимация отмены) — пока true, она не прячется.

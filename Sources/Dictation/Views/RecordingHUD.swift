@@ -5,89 +5,100 @@ import AppKit
 /// После Esc — «Запись отменена · Вернуть».
 @MainActor
 final class HUDController {
-    private let panel: NSPanel
+    private var panels: [CGDirectDisplayID: NSPanel] = [:]
     private unowned let state: AppState
     private var windowObservers: [NSObjectProtocol] = []
-    private var spaceObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
     /// С запасом под тень. Прозрачные места пропускают клики насквозь.
     static let size = NSSize(width: 460, height: 110)
 
     init(state: AppState) {
         self.state = state
-        panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
-                        styleMask: [.nonactivatingPanel, .borderless],
-                        backing: .buffered, defer: true)
+        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+            DispatchQueue.main.async { self?.update(reorder: true) }
+        }
+        windowObservers = [NSApplication.didChangeScreenParametersNotification,
+                           NSApplication.didBecomeActiveNotification,
+                           NSApplication.didResignActiveNotification].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main, using: refresh)
+        }
+        workspaceObservers = [NSWorkspace.activeSpaceDidChangeNotification,
+                              NSWorkspace.didActivateApplicationNotification,
+                              NSWorkspace.screensDidWakeNotification].map {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: $0, object: nil, queue: .main, using: refresh)
+        }
+    }
+
+    private func makePanel(on screen: NSScreen, displayID: CGDirectDisplayID) -> NSPanel {
+        let bounds = NSRect(origin: .zero, size: Self.size)
+        let panel = NSPanel(contentRect: bounds, styleMask: [.nonactivatingPanel, .borderless],
+                            backing: .buffered, defer: true, screen: screen)
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
+        panel.canHide = false
+        panel.animationBehavior = .none
         panel.level = .statusBar
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .stationary, .ignoresCycle]
-        let host = NSHostingView(rootView: RecordingHUD().environment(state))
-        host.frame = NSRect(origin: .zero, size: Self.size)
+        panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary,
+                                    .stationary, .ignoresCycle]
+        let host = NSHostingView(rootView: RecordingHUD(displayID: displayID).environment(state))
+        host.frame = bounds
         panel.contentView = host
-        windowObservers = [
-            NSApplication.didBecomeActiveNotification,
-            NSApplication.didResignActiveNotification,
-            NSApplication.didChangeScreenParametersNotification,
-        ].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                DispatchQueue.main.async { self?.update(reorder: true) }
-            }
-        }
-        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            DispatchQueue.main.async { self?.update(reorder: true) }
-            // После завершения перехода AppKit может ещё раз изменить порядок окон.
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) { self?.update(reorder: true) }
-        }
+        return panel
     }
 
     deinit {
         windowObservers.forEach(NotificationCenter.default.removeObserver)
-        if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
+        workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         hoverTimer?.invalidate()
         visibilityTimer?.invalidate()
     }
 
     func update(reorder: Bool = false) {
         let active = state.phase == .recording || state.phase == .transcribing || state.undoToastVisible
-            || state.cancelAnimating // плашка видна, пока трясётся после Esc
-            || state.hudEvent != nil  // и пока показывает ✓ / «пожал плечами»
+            || state.cancelAnimating || state.hudEvent != nil
         guard active else {
-            if panel.isVisible { panel.orderOut(nil) }
+            for panel in panels.values { panel.close() }
+            panels.removeAll()
             stopTracking()
             if state.hudShown { state.hudShown = false }
             return
         }
-        startVisibilityTracking()
-        let mouse = NSEvent.mouseLocation
-        let screens = NSScreen.screens
-        let previousFrame = panel.screen?.frame
-        guard let screen = screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
-            ?? screens.first(where: { $0.frame == previousFrame }) ?? NSScreen.main ?? screens.first else {
-            if panel.isVisible { panel.orderOut(nil) }
-            if state.hudShown { state.hudShown = false }
-            stopHoverTracking()
-            return
-        }
 
-        // Если панель была на другом мониторе или осталась в прежнем Space,
-        // заново упорядочиваем её уже после обновления координат.
-        if panel.isVisible && (previousFrame != screen.frame || (reorder && !panel.isOnActiveSpace)) {
-            panel.orderOut(nil)
+        let screens = NSScreen.screens
+        let connected = Set(screens.compactMap(\.cgDirectDisplayID))
+        for id in panels.keys where !connected.contains(id) {
+            panels.removeValue(forKey: id)?.close()
         }
-        let frame = screen.visibleFrame
-        let origin = NSPoint(x: frame.midX - Self.size.width / 2, y: frame.minY + 12)
-        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
-        if !state.hudShown { state.hudShown = true }
-        if reorder || !panel.isVisible {
-            panel.contentView?.layoutSubtreeIfNeeded()
-            panel.orderFrontRegardless()
+        for screen in screens {
+            guard let id = screen.cgDirectDisplayID else { continue }
+            // После перехода WindowServer иногда оставляет открытое окно в прежнем Space.
+            // Создаём замену сразу на нужном дисплее, даже если указатель остался на другом.
+            if let panel = panels[id], panel.isVisible && !panel.isOnActiveSpace {
+                panels.removeValue(forKey: id)?.close()
+            }
+            let panel: NSPanel
+            if let existing = panels[id] {
+                panel = existing
+            } else {
+                panel = makePanel(on: screen, displayID: id)
+                panels[id] = panel
+            }
+            let frame = screen.visibleFrame
+            let origin = NSPoint(x: frame.midX - Self.size.width / 2, y: frame.minY + 12)
+            if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+            // isVisible остаётся true и у полностью перекрытого окна.
+            if reorder || !panel.isVisible || !panel.occlusionState.contains(.visible) {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                panel.orderFrontRegardless()
+            }
         }
+        let shown = !panels.isEmpty
+        if state.hudShown != shown { state.hudShown = shown }
+        startVisibilityTracking()
         startHoverTracking()
     }
 
@@ -99,8 +110,8 @@ final class HUDController {
 
     private func startVisibilityTracking() {
         guard visibilityTimer == nil else { return }
-        // Отслеживаем переход курсора между мониторами и возвращаем скрытую панель.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        // Повторная проверка нужна и после окончания анимации смены Space.
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
         }
         visibilityTimer = timer
@@ -118,38 +129,35 @@ final class HUDController {
     }
 
     private func stopTracking() {
-        stopHoverTracking()
         visibilityTimer?.invalidate()
         visibilityTimer = nil
-    }
-
-    private func stopHoverTracking() {
         hoverTimer?.invalidate()
         hoverTimer = nil
-        if state.hudHover { state.hudHover = false }
+        if state.hudHoveredDisplay != nil { state.hudHoveredDisplay = nil }
     }
 
     private func checkHover() {
-        let f = panel.frame
-        // плашка прижата к низу окна (отступ 24), раскрытая — до 168 pt шириной; берём с запасом
-        let halfWidth = RecordingHUD.pillHeight / 2 + 4 // круг 64 pt
-        let zone = NSRect(x: f.midX - halfWidth, y: f.minY + 20, width: halfWidth * 2, height: RecordingHUD.pillHeight + 8)
-        let inside = state.isRecording && zone.contains(NSEvent.mouseLocation)
-        if inside != state.hudHover {
-            withAnimation(.easeInOut(duration: RecordingHUD.hoverLens.time)) { state.hudHover = inside } // «Линза»
+        let mouse = NSEvent.mouseLocation
+        let diameter = RecordingHUD.pillHeight + 8
+        let hovered = state.isRecording ? panels.first { _, panel in
+            let zone = NSRect(x: panel.frame.midX - diameter / 2, y: panel.frame.minY + 20,
+                              width: diameter, height: diameter)
+            return zone.contains(mouse)
+        }?.key : nil
+        if hovered != state.hudHoveredDisplay {
+            withAnimation(.easeInOut(duration: RecordingHUD.hoverLens.time)) { state.hudHoveredDisplay = hovered }
         }
     }
 }
 
 struct RecordingHUD: View {
     @Environment(AppState.self) private var state
-    private var hover: Bool { state.hudHover }
+    let displayID: CGDirectDisplayID
+    private var hover: Bool { state.hudHoveredDisplay == displayID }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Содержимое держим в hosting view постоянно. Если строить его только после
-            // hudShown, NSPanel может успеть показаться пустым до следующего прохода SwiftUI,
-            // и плашка визуально не появляется. Само окно всё равно скрывается через orderOut.
+            // Содержимое готово до показа NSPanel, включая первый кадр на новом дисплее.
             pill
         }
         .padding(.bottom, 24)
@@ -175,7 +183,7 @@ struct RecordingHUD: View {
     @ViewBuilder
     private var pill: some View {
         // 2026-11-21: запись / распознавание / «Вернуть» и анимации событий — HUDPill (HUDEvents.swift)
-        HUDPill()
+        HUDPill(hover: hover)
         // 2026-11-20 (Камиль): появление «Желе» (вариант 1 из DropPills, улучшенная «Капля»):
         // летит снизу вытянутой, при «ударе» сплющивается и упруго колышется.
         // Числа — из конструктора `../Dictation_Плашки` (AnimLab): Камиль присылает строку

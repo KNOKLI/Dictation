@@ -53,6 +53,7 @@ private struct Look {
 
 /// Плашка-круг: запись, распознавание, «Вернуть» и анимации переходов между ними.
 struct HUDPill: View {
+    let hover: Bool
     @Environment(AppState.self) private var state
 
     var body: some View {
@@ -97,7 +98,7 @@ struct HUDPill: View {
         let level = Double(state.levels.suffix(3).max() ?? 0)
         L.ringB = state.micLive ? 0.1 + 0.9 * level : 0
         // мышь на плашке — ✓ (быстрая смена прозрачностью, а не системной анимацией значка — та медленнее)
-        L.icon1 = "mic.fill"; L.icon2 = "checkmark"; L.mix = state.hudHover ? 1 : 0
+        L.icon1 = "mic.fill"; L.icon2 = "checkmark"; L.mix = hover ? 1 : 0
         L.icon1Op = state.micLive ? 1 : 0.5
         L.tap = state.cancelAnimating ? .none : .toggle
         L.help = "Готово — Return · Отменить — Esc"
@@ -190,7 +191,7 @@ struct HUDPill: View {
     // MARK: Как нарисовать
 
     private func render(_ L: Look) -> some View {
-        let lens = state.hudHover && state.isRecording ? 1 + 0.15 * RecordingHUD.hoverLens.amount : 1
+        let lens = hover && state.isRecording ? 1 + 0.15 * RecordingHUD.hoverLens.amount : 1
         return face(L)
             .frame(width: RecordingHUD.pillHeight, height: RecordingHUD.pillHeight)
             .glassEffect(L.tap == .restore ? .regular.interactive() : .regular, in: .circle)
